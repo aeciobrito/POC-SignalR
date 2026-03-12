@@ -2,28 +2,28 @@
 <html lang="pt-BR">
 <head>
     <meta charset="UTF-8">
-    <title>PoC Polling - Document Flow</title>
+    <title>PoC SignalR - Document Flow</title>
     <style>
         body { font-family: sans-serif; padding: 20px; max-width: 600px; }
-        .log-box { background: #f4f4f4; padding: 10px; margin-top: 20px; height: 300px; overflow-y: auto; border: 1px solid #ccc; font-family: monospace; }
+        .log-box { background: #eef2f5; padding: 10px; margin-top: 20px; height: 300px; overflow-y: auto; border: 1px solid #ccc; font-family: monospace; }
         button { padding: 10px; margin-right: 10px; cursor: pointer; }
     </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.0/signalr.min.js"></script>
 </head>
 <body>
 
-    <h2>Processamento de Documento (Polling)</h2>
+    <h2>Processamento de Documento (SignalR)</h2>
     
     <button id="btnUpload">1. Simular Upload</button>
     <button id="btnAdvance" disabled>2. Avançar Processamento (Worker)</button>
 
-    <h3>Status Atual: <span id="currentStatus" style="color: blue;">Nenhum</span></h3>
+    <h3>Status Atual: <span id="currentStatus" style="color: green;">Nenhum</span></h3>
     
     <div class="log-box" id="logBox"></div>
 
     <script>
-        const API_URL = 'http://localhost:5068'; // TROCAR A URL AQUI!!! BLZ?
+        const API_URL = 'http://localhost:5068'; // Ajuste para sua porta se necessário
         let currentDocId = null;
-        let pollingInterval = null;
 
         const btnUpload = document.getElementById('btnUpload');
         const btnAdvance = document.getElementById('btnAdvance');
@@ -36,52 +36,67 @@
             logBox.scrollTop = logBox.scrollHeight;
         }
 
+        const estadosEnum = ["Uploaded", "FullTextReady", "Indexing", "Ready", "Error"];
+
+        // 2. Configurando a conexão do SignalR
+        const connection = new signalR.HubConnectionBuilder()
+            .withUrl(`${API_URL}/documentHub`)
+            .configureLogging(signalR.LogLevel.Information)
+            .build();
+
+        // 3. Escutando os eventos enviados pelo servidor (push)
+        connection.on("DocumentStateChanged", (doc) => {
+            const nomeEstado = estadosEnum[doc.state];
+            currentStatusEl.innerText = nomeEstado;
+            
+            log(`[SignalR PUSH recebido] Novo status: ${nomeEstado}`);
+
+            if (doc.state === 1) { // FullTextReady
+                log("-> AVISO: Full Text pronto! Chat liberado para uso imediato.");
+            }
+            if (doc.state === 3 || doc.state === 4) { // Ready ou Error
+                log("Processamento concluído.");
+            }
+        });
+
+        // 4. Iniciando a conexão com o servidor WebSockets assim que a página carrega
+        async function startConnection() {
+            try {
+                await connection.start();
+                log("Conectado ao SignalR Hub!");
+            } catch (err) {
+                console.error("Erro ao conectar no SignalR: ", err);
+                log("Erro ao conectar no SignalR. Tentando novamente em 5s...");
+                setTimeout(startConnection, 5000);
+            }
+        }
+        startConnection();
+
         btnUpload.addEventListener('click', async () => {
-            log("Enviando requisição de upload...");
+            log("Enviando requisição de upload (HTTP REST)...");
             const response = await fetch(`${API_URL}/api/documents?fileName=Frankenstein.txt`, { method: 'POST' });
             const data = await response.json();
             
             currentDocId = data.id;
             btnAdvance.disabled = false;
             
-            log(`Upload concluído. ID: ${currentDocId}. Estado inicial: ${data.state}`);
-            currentStatusEl.innerText = 'Uploaded';
+            const nomeEstado = estadosEnum[data.state];
+            log(`Upload concluído. ID: ${currentDocId}. Estado inicial: ${nomeEstado}`);
+            currentStatusEl.innerText = nomeEstado;
 
-            iniciarPolling();
+            // 5. Após o upload, avisa ao servidor: "Me coloque no grupo deste documento!"
+            try {
+                await connection.invoke("JoinDocumentGroup", currentDocId);
+                log(`Inscrito para receber atualizações do documento ${currentDocId}... Aguardando servidor.`);
+            } catch (err) {
+                console.error(err);
+                log("Erro ao tentar entrar no grupo do documento.");
+            }
         });
-
-        function iniciarPolling() {
-            log("Iniciando rotina de polling (a cada 2 segundos)...");
-            
-            // Limpa qualquer polling anterior
-            if(pollingInterval) clearInterval(pollingInterval);
-
-            pollingInterval = setInterval(async () => {
-                log(`[Polling] Buscando status de ${currentDocId}...`);
-                const response = await fetch(`${API_URL}/api/documents/${currentDocId}/status`);
-                const data = await response.json();
-                
-                // Mapeando o enum numérico para texto (0=Uploaded, 1=FullTextReady, etc)
-                const estados = ["Uploaded", "FullTextReady", "Indexing", "Ready", "Error"];
-                const nomeEstado = estados[data.state];
-
-                currentStatusEl.innerText = nomeEstado;
-                log(`[Polling Resposta] Status atual: ${nomeEstado}`);
-
-                if (data.state === 1) {
-                    log("-> AVISO: Full Text pronto! Chat já poderia ser liberado aqui.");
-                }
-
-                if (data.state === 3 || data.state === 4) { // Ready ou Error
-                    log("Processamento concluído. Parando polling.");
-                    clearInterval(pollingInterval);
-                }
-            }, 2000);
-        }
 
         btnAdvance.addEventListener('click', async () => {
             if (!currentDocId) return;
-            log("Simulando processamento do Worker em background...");
+            log("Disparando Worker via HTTP para processar e avançar estado...");
             await fetch(`${API_URL}/api/documents/${currentDocId}/advance`, { method: 'POST' });
         });
     </script>
