@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <title>PoC Polling - Document Flow</title>
+    <style>
+        body { font-family: sans-serif; padding: 20px; max-width: 600px; }
+        .log-box { background: #f4f4f4; padding: 10px; margin-top: 20px; height: 300px; overflow-y: auto; border: 1px solid #ccc; font-family: monospace; }
+        button { padding: 10px; margin-right: 10px; cursor: pointer; }
+    </style>
+</head>
+<body>
+
+    <h2>Processamento de Documento (Polling)</h2>
+    
+    <button id="btnUpload">1. Simular Upload</button>
+    <button id="btnAdvance" disabled>2. Avançar Processamento (Worker)</button>
+
+    <h3>Status Atual: <span id="currentStatus" style="color: blue;">Nenhum</span></h3>
+    
+    <div class="log-box" id="logBox"></div>
+
+    <script>
+        const API_URL = 'http://localhost:5068'; // TROCAR A URL AQUI!!! BLZ?
+        let currentDocId = null;
+        let pollingInterval = null;
+
+        const btnUpload = document.getElementById('btnUpload');
+        const btnAdvance = document.getElementById('btnAdvance');
+        const currentStatusEl = document.getElementById('currentStatus');
+        const logBox = document.getElementById('logBox');
+
+        function log(message) {
+            const time = new Date().toLocaleTimeString();
+            logBox.innerHTML += `<div>[${time}] ${message}</div>`;
+            logBox.scrollTop = logBox.scrollHeight;
+        }
+
+        btnUpload.addEventListener('click', async () => {
+            log("Enviando requisição de upload...");
+            const response = await fetch(`${API_URL}/api/documents?fileName=Frankenstein.txt`, { method: 'POST' });
+            const data = await response.json();
+            
+            currentDocId = data.id;
+            btnAdvance.disabled = false;
+            
+            log(`Upload concluído. ID: ${currentDocId}. Estado inicial: ${data.state}`);
+            currentStatusEl.innerText = 'Uploaded';
+
+            iniciarPolling();
+        });
+
+        function iniciarPolling() {
+            log("Iniciando rotina de polling (a cada 2 segundos)...");
+            
+            // Limpa qualquer polling anterior
+            if(pollingInterval) clearInterval(pollingInterval);
+
+            pollingInterval = setInterval(async () => {
+                log(`[Polling] Buscando status de ${currentDocId}...`);
+                const response = await fetch(`${API_URL}/api/documents/${currentDocId}/status`);
+                const data = await response.json();
+                
+                // Mapeando o enum numérico para texto (0=Uploaded, 1=FullTextReady, etc)
+                const estados = ["Uploaded", "FullTextReady", "Indexing", "Ready", "Error"];
+                const nomeEstado = estados[data.state];
+
+                currentStatusEl.innerText = nomeEstado;
+                log(`[Polling Resposta] Status atual: ${nomeEstado}`);
+
+                if (data.state === 1) {
+                    log("-> AVISO: Full Text pronto! Chat já poderia ser liberado aqui.");
+                }
+
+                if (data.state === 3 || data.state === 4) { // Ready ou Error
+                    log("Processamento concluído. Parando polling.");
+                    clearInterval(pollingInterval);
+                }
+            }, 2000);
+        }
+
+        btnAdvance.addEventListener('click', async () => {
+            if (!currentDocId) return;
+            log("Simulando processamento do Worker em background...");
+            await fetch(`${API_URL}/api/documents/${currentDocId}/advance`, { method: 'POST' });
+        });
+    </script>
+</body>
+</html>
